@@ -70,7 +70,7 @@ class ResearchConfig:
     timeout_seconds: int = 20
     user_agent: str = (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 (DeepDossier/0.1.0)"
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 (DeepDossier/1.0.2)"
     )
     output_dir: Path = field(default_factory=lambda: Path.cwd() / "research_outputs")
     generate_html: bool = True
