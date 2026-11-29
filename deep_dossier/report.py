@@ -2,67 +2,106 @@
 Report generators for Markdown, interactive HTML, and JSON dossiers.
 """
 
+import html as html_lib
 import json
+import re
 from pathlib import Path
-from typing import Dict, Any, List
-from datetime import datetime
+from typing import Dict, Any, List, Optional
+from datetime import datetime, timezone
 
 
-def save_reports(data: Dict[str, Any], output_dir: Path, slug: str) -> Dict[str, Path]:
-    """Saves report in Markdown, HTML, and JSON formats."""
+def save_reports(
+    data: Dict[str, Any],
+    output_dir: Path,
+    slug: str,
+    generate_markdown: bool = True,
+    generate_html: bool = True,
+    generate_json: bool = True,
+    config: Optional[Any] = None,
+) -> Dict[str, Path]:
+    """Saves report in Markdown, HTML, and JSON formats according to configuration."""
     output_dir.mkdir(parents=True, exist_ok=True)
-    paths = {}
+    paths: Dict[str, Path] = {}
+
+    if config is not None:
+        generate_markdown = getattr(config, "generate_markdown", generate_markdown)
+        generate_html = getattr(config, "generate_html", generate_html)
+        generate_json = getattr(config, "generate_json", generate_json)
 
     # 1. Save Markdown
-    md_path = output_dir / f"{slug}.md"
-    with open(md_path, "w", encoding="utf-8") as f:
-        f.write(data["markdown_report"])
-    paths["markdown"] = md_path
+    if generate_markdown:
+        md_path = output_dir / f"{slug}.md"
+        with open(md_path, "w", encoding="utf-8") as f:
+            f.write(data.get("markdown_report", ""))
+        paths["markdown"] = md_path
 
     # 2. Save JSON Dossier
-    json_path = output_dir / f"{slug}.json"
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    paths["json"] = json_path
+    if generate_json:
+        json_path = output_dir / f"{slug}.json"
+        with open(json_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        paths["json"] = json_path
 
     # 3. Save Interactive HTML
-    html_content = generate_html_report(data)
-    html_path = output_dir / f"{slug}.html"
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_content)
-    paths["html"] = html_path
+    if generate_html:
+        html_content = generate_html_report(data)
+        html_path = output_dir / f"{slug}.html"
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(html_content)
+        paths["html"] = html_path
 
     return paths
 
 
+def _render_fallback_markdown(text: str) -> str:
+    """Safe fallback renderer if markdown library is unavailable."""
+    lines = []
+    in_code_block = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            in_code_block = not in_code_block
+            lines.append("<pre><code>" if in_code_block else "</code></pre>")
+            continue
+        if in_code_block:
+            lines.append(html_lib.escape(line))
+            continue
+
+        if line.startswith("### "):
+            lines.append(f"<h3>{html_lib.escape(line[4:])}</h3>")
+        elif line.startswith("## "):
+            lines.append(f"<h2>{html_lib.escape(line[3:])}</h2>")
+        elif line.startswith("# "):
+            lines.append(f"<h1>{html_lib.escape(line[2:])}</h1>")
+        elif line.startswith("- ") or line.startswith("* "):
+            lines.append(f"<li>{html_lib.escape(line[2:])}</li>")
+        elif line.strip():
+            lines.append(f"<p>{html_lib.escape(line)}</p>")
+
+    return "\n".join(lines)
+
+
 def generate_html_report(data: Dict[str, Any]) -> str:
     """Generates an executive-grade HTML report with modern dark theme and responsive typography."""
-    title = data.get("topic", "Research Report")
-    timestamp = data.get("timestamp", datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC"))
+    title = html_lib.escape(data.get("topic", "Research Report"))
+    timestamp = data.get("timestamp", datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"))
     sources: List[Dict[str, str]] = data.get("sources", [])
     markdown_content = data.get("markdown_report", "")
+    provider_name = data.get("provider", "Gemini").title()
 
-    # Basic markdown to html conversion or simple rendering
+    # Markdown to HTML conversion with rich extensions
     try:
         import markdown
         rendered_body = markdown.markdown(
             markdown_content,
-            extensions=["tables", "fenced_code", "toc"]
+            extensions=["tables", "fenced_code", "toc", "sane_lists"]
         )
     except Exception:
-        # Fallback rendering if markdown package is missing
-        rendered_body = (
-            markdown_content
-            .replace("\n\n", "</p><p>")
-            .replace("# ", "<h1>")
-            .replace("## ", "<h2>")
-            .replace("### ", "<h3>")
-        )
+        rendered_body = _render_fallback_markdown(markdown_content)
 
     sources_html = ""
     for idx, s in enumerate(sources, 1):
-        url = s.get("url", "#")
-        stitle = s.get("title", url)
+        url = html_lib.escape(s.get("url", "#"))
+        stitle = html_lib.escape(s.get("title") or url)
         sources_html += f"""
         <div class="source-card">
             <span class="source-num">[{idx}]</span>
@@ -78,7 +117,7 @@ def generate_html_report(data: Dict[str, Any]) -> str:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{title} — Deep Research Dossier</title>
+    <title>{title} — Deep Dossier Intelligence Report</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -136,6 +175,7 @@ def generate_html_report(data: Dict[str, Any]) -> str:
             font-size: 0.875rem;
             display: flex;
             gap: 1.5rem;
+            flex-wrap: wrap;
         }}
         .content {{
             background: var(--surface);
@@ -144,6 +184,14 @@ def generate_html_report(data: Dict[str, Any]) -> str:
             padding: 2.5rem;
             margin-bottom: 3rem;
             box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+        }}
+        .content h1 {{
+            color: #ffffff;
+            font-size: 1.75rem;
+            margin-top: 2rem;
+            margin-bottom: 1rem;
+            border-bottom: 1px solid var(--surface-border);
+            padding-bottom: 0.5rem;
         }}
         .content h2 {{
             color: #ffffff;
@@ -196,8 +244,19 @@ def generate_html_report(data: Dict[str, Any]) -> str:
             border-radius: 4px;
             font-size: 0.9em;
         }}
+        pre code {{
+            display: block;
+            padding: 1rem;
+            overflow-x: auto;
+            border-radius: 0.5rem;
+        }}
         .sources-section {{
             margin-top: 2rem;
+        }}
+        .sources-section h2 {{
+            color: #ffffff;
+            font-size: 1.5rem;
+            margin-bottom: 1rem;
         }}
         .source-card {{
             background: var(--surface);
@@ -247,11 +306,12 @@ def generate_html_report(data: Dict[str, Any]) -> str:
 <body>
     <div class="container">
         <header>
-            <span class="badge">Open Deep Research &bull; Gemini Autonomous Agent</span>
+            <span class="badge">Deep Dossier &bull; Autonomous Research Agent</span>
             <h1>{title}</h1>
             <div class="meta">
                 <span>Generated: {timestamp}</span>
                 <span>Sources verified: {len(sources)}</span>
+                <span>Synthesized via: {provider_name}</span>
             </div>
         </header>
 
@@ -261,11 +321,11 @@ def generate_html_report(data: Dict[str, Any]) -> str:
 
         <section class="sources-section">
             <h2>Verified Citations & Bibliography ({len(sources)})</h2>
-            {sources_html}
+            {sources_html if sources_html else '<p style="color:var(--text-muted);">No external citations collected.</p>'}
         </section>
 
         <footer>
-            Generated by <a href="https://github.com/shubhransh-gupta/open-deep-research" style="color:var(--primary);text-decoration:none;">Open Deep Research</a> &bull; Powered by Google Gemini
+            Generated by <a href="https://github.com/shubhransh-gupta/deep-dossier" style="color:var(--primary);text-decoration:none;">Deep Dossier</a> &bull; Autonomous Multi-Step AI Agent
         </footer>
     </div>
 </body>

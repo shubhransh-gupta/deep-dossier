@@ -11,13 +11,14 @@ inputs:
     required: true
   api-key:
     description: 'API key for the selected AI provider (Gemini, Claude, OpenAI, DeepSeek, etc.)'
-    required: true
+    required: false
+    default: ''
   provider:
     description: 'AI provider: gemini, anthropic, openai, deepseek, or ollama'
     required: false
     default: 'gemini'
   model:
-    description: 'Model identifier (e.g. gemini-2.5-flash, claude-3-5-sonnet, gpt-4o)'
+    description: 'Model identifier (e.g. gemini-3-flash-preview, claude-3-5-sonnet, gpt-4o)'
     required: false
     default: ''
   depth:
@@ -53,32 +54,73 @@ runs:
       shell: bash
       run: |
         python -m pip install --upgrade pip
-        pip install git+https://github.com/shubhransh-gupta/deep-dossier.git
+        if [ -f "${{ github.action_path }}/pyproject.toml" ]; then
+          pip install "${{ github.action_path }}"
+        else
+          pip install deep-dossier || pip install git+https://github.com/shubhransh-gupta/deep-dossier.git
+        fi
 
     - name: Execute Deep Research Mission
       id: run-deep-dossier
       shell: bash
       env:
-        GEMINI_API_KEY: ${{ inputs.api-key }}
-        ANTHROPIC_API_KEY: ${{ inputs.api-key }}
-        OPENAI_API_KEY: ${{ inputs.api-key }}
-        DEEPSEEK_API_KEY: ${{ inputs.api-key }}
+        TOPIC_INPUT: ${{ inputs.topic }}
+        API_KEY_INPUT: ${{ inputs.api-key }}
+        PROVIDER_INPUT: ${{ inputs.provider }}
+        MODEL_INPUT: ${{ inputs.model }}
+        DEPTH_INPUT: ${{ inputs.depth }}
+        BREADTH_INPUT: ${{ inputs.breadth }}
+        OUTPUT_DIR_INPUT: ${{ inputs.output-dir }}
       run: |
-        ARGS="\"${{ inputs.topic }}\""
-        if [ -n "${{ inputs.provider }}" ]; then
-          ARGS="$ARGS --provider ${{ inputs.provider }}"
+        # Set specific provider environment variable if provided
+        case "$PROVIDER_INPUT" in
+          gemini)
+            [ -n "$API_KEY_INPUT" ] && export GEMINI_API_KEY="$API_KEY_INPUT"
+            ;;
+          anthropic)
+            [ -n "$API_KEY_INPUT" ] && export ANTHROPIC_API_KEY="$API_KEY_INPUT"
+            ;;
+          openai)
+            [ -n "$API_KEY_INPUT" ] && export OPENAI_API_KEY="$API_KEY_INPUT"
+            ;;
+          deepseek)
+            [ -n "$API_KEY_INPUT" ] && export DEEPSEEK_API_KEY="$API_KEY_INPUT"
+            ;;
+          *)
+            [ -n "$API_KEY_INPUT" ] && export GEMINI_API_KEY="$API_KEY_INPUT"
+            ;;
+        esac
+
+        CMD=(deep-dossier "$TOPIC_INPUT")
+
+        if [ -n "$PROVIDER_INPUT" ]; then
+          CMD+=(--provider "$PROVIDER_INPUT")
         fi
-        if [ -n "${{ inputs.model }}" ]; then
-          ARGS="$ARGS --model ${{ inputs.model }}"
+        if [ -n "$MODEL_INPUT" ]; then
+          CMD+=(--model "$MODEL_INPUT")
         fi
-        if [ -n "${{ inputs.depth }}" ]; then
-          ARGS="$ARGS --depth ${{ inputs.depth }}"
+        if [ -n "$DEPTH_INPUT" ]; then
+          CMD+=(--depth "$DEPTH_INPUT")
         fi
-        if [ -n "${{ inputs.breadth }}" ]; then
-          ARGS="$ARGS --breadth ${{ inputs.breadth }}"
+        if [ -n "$BREADTH_INPUT" ]; then
+          CMD+=(--breadth "$BREADTH_INPUT")
         fi
-        if [ -n "${{ inputs.output-dir }}" ]; then
-          ARGS="$ARGS --output \"${{ inputs.output-dir }}\""
+        if [ -n "$OUTPUT_DIR_INPUT" ]; then
+          CMD+=(--output "$OUTPUT_DIR_INPUT")
         fi
-        
-        eval deep-dossier $ARGS
+        if [ -n "$API_KEY_INPUT" ]; then
+          CMD+=(--api-key "$API_KEY_INPUT")
+        fi
+
+        "${CMD[@]}"
+
+        TARGET_DIR="${OUTPUT_DIR_INPUT:-./research_outputs}"
+        MD_FILE=$(find "$TARGET_DIR" -type f -name "*.md" 2>/dev/null | head -n 1)
+        HTML_FILE=$(find "$TARGET_DIR" -type f -name "*.html" 2>/dev/null | head -n 1)
+
+        if [ -n "$MD_FILE" ]; then
+          echo "markdown_path=$MD_FILE" >> "$GITHUB_OUTPUT"
+        fi
+        if [ -n "$HTML_FILE" ]; then
+          echo "html_path=$HTML_FILE" >> "$GITHUB_OUTPUT"
+        fi

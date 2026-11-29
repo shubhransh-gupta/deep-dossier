@@ -1,5 +1,5 @@
 """
-Command-line interface for Open Deep Research with rich terminal styling.
+Command-line interface for Deep Dossier with rich terminal styling.
 """
 
 import sys
@@ -8,8 +8,8 @@ from pathlib import Path
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from rich.markdown import Markdown
 
+from . import __version__
 from .config import ResearchConfig
 from .agent import DeepResearchAgent
 from .report import save_reports
@@ -23,19 +23,21 @@ BANNER = """[bold cyan]
 /____/\\__/\\__/ .__/  /____/\\___/___/___//_/\\__/_/      
             /_/                                        
 [/bold cyan]
-[dim]⚡ Autonomous Multi-Step Research Agent • Gemini | Claude | GPT | DeepSeek | Nemotron[/dim]
+[dim]⚡ Autonomous Multi-Step Research Agent • Gemini | Claude | GPT | DeepSeek | Nemotron | Ollama[/dim]
 """
 
 
 def main():
     parser = argparse.ArgumentParser(
+        prog="deep-dossier",
         description="Deep Dossier — Autonomous multi-step deep research agent supporting Gemini, OpenAI, Anthropic, DeepSeek, and Ollama."
     )
     parser.add_argument("topic", nargs="?", help="The topic or research question to investigate.")
+    parser.add_argument("--version", "-v", action="version", version=f"Deep Dossier v{__version__}")
     parser.add_argument("--depth", "-d", type=int, default=2, help="Research depth iterations (default: 2)")
     parser.add_argument("--breadth", "-b", type=int, default=4, help="Breadth per search step (default: 4)")
     parser.add_argument("--provider", "-p", type=str, default=None, help="LLM Provider: gemini, openai, anthropic, deepseek, nvidia, ollama, openrouter")
-    parser.add_argument("--model", "-m", type=str, default=None, help="Model identifier (e.g., gemini-2.5-flash, claude-3-5-sonnet, gpt-4o, etc.)")
+    parser.add_argument("--model", "-m", type=str, default=None, help="Model identifier (e.g. gemini-3-flash-preview, claude-3-5-sonnet, gpt-4o, etc.)")
     parser.add_argument("--output", "-o", type=str, default="./research_outputs", help="Output directory")
     parser.add_argument("--api-key", "-k", type=str, default=None, help="API Key override")
     parser.add_argument("--base-url", type=str, default=None, help="Custom API Base URL (for Ollama, vLLM, or self-hosted endpoints)")
@@ -47,7 +49,11 @@ def main():
 
     topic = args.topic
     if not topic:
-        topic = console.input("[bold yellow]Enter your research topic/question: [/bold yellow]").strip()
+        try:
+            topic = console.input("[bold yellow]Enter your research topic/question: [/bold yellow]").strip()
+        except (KeyboardInterrupt, EOFError):
+            console.print("\n[yellow]Research mission aborted.[/yellow]")
+            sys.exit(0)
 
     if not topic:
         console.print("[red]Error: Research topic cannot be empty.[/red]")
@@ -70,7 +76,11 @@ def main():
         console.print(Panel(f"[bold red]Configuration Error:[/bold red]\n{str(e)}", border_style="red"))
         sys.exit(1)
 
-    agent = DeepResearchAgent(config=config)
+    try:
+        agent = DeepResearchAgent(config=config)
+    except Exception as e:
+        console.print(Panel(f"[bold red]Initialization Error:[/bold red]\n{str(e)}", border_style="red"))
+        sys.exit(1)
 
     console.print(Panel(
         f"[bold white]Topic:[/bold white] {topic}\n"
@@ -87,12 +97,18 @@ def main():
 
         try:
             result = agent.research(topic=topic, on_progress=on_progress)
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Mission interrupted by user.[/yellow]")
+            sys.exit(130)
         except Exception as e:
             console.print(f"\n[bold red]Error during research execution:[/bold red] {e}")
             sys.exit(1)
 
-    # Save reports
-    paths = save_reports(result, config.output_dir, result["slug"])
+    # Attach provider info for report template
+    result["provider"] = agent.llm.provider
+
+    # Save reports respecting configuration
+    paths = save_reports(result, config.output_dir, result["slug"], config=config)
 
     # Output Summary Table
     table = Table(title="Generated Research Deliverables", border_style="green")
@@ -109,7 +125,8 @@ def main():
     console.print("\n")
     console.print(table)
     console.print(f"\n[bold green]✨ Research Complete![/bold green] Analyzed [bold]{result['document_count']}[/bold] sources ({result['total_chars_analyzed']:,} characters).")
-    console.print(f"To view HTML report in browser: [bold cyan]open {paths.get('html')}[/bold cyan]\n")
+    if "html" in paths:
+        console.print(f"To view HTML report in browser: [bold cyan]open {paths['html']}[/bold cyan]\n")
 
 
 if __name__ == "__main__":

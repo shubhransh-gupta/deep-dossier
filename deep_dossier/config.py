@@ -5,17 +5,25 @@ Configuration settings and environment management for Deep Dossier.
 import os
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Optional, List
+from typing import Optional, List, Dict
 
 
 def load_env_file(dotenv_path: Optional[str] = None):
-    """Simple robust .env loader."""
-    paths_to_check = [
-        dotenv_path,
-        Path.cwd() / ".env",
-        Path.cwd() / ".env.local",
-        Path.home() / ".config" / "deep-dossier" / ".env",
-    ]
+    """Simple robust .env loader that checks local and ancestor directories."""
+    paths_to_check = [dotenv_path] if dotenv_path else []
+    
+    # Check current directory and parents up to 3 levels
+    curr = Path.cwd()
+    for _ in range(3):
+        paths_to_check.append(curr / ".env.local")
+        paths_to_check.append(curr / ".env")
+        if curr.parent == curr:
+            break
+        curr = curr.parent
+
+    paths_to_check.append(Path.home() / ".config" / "deep-dossier" / ".env")
+
+    loaded_any = False
     for p in paths_to_check:
         if p and Path(p).is_file():
             try:
@@ -29,12 +37,23 @@ def load_env_file(dotenv_path: Optional[str] = None):
                         v = v.strip().strip("'\"")
                         if k and k not in os.environ:
                             os.environ[k] = v
-                break
+                loaded_any = True
             except Exception:
                 pass
 
 
 load_env_file()
+
+
+PROVIDER_ENV_VARS: Dict[str, List[str]] = {
+    "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+    "openai": ["OPENAI_API_KEY"],
+    "anthropic": ["ANTHROPIC_API_KEY"],
+    "openrouter": ["OPENROUTER_API_KEY"],
+    "deepseek": ["DEEPSEEK_API_KEY"],
+    "nvidia": ["NVIDIA_API_KEY"],
+    "ollama": [],
+}
 
 
 @dataclass
@@ -60,26 +79,41 @@ class ResearchConfig:
     verbose: bool = True
 
     def validate(self):
-        """Validates that at least one provider key or base_url is accessible."""
-        available_keys = [
-            self.api_key,
-            os.getenv("GEMINI_API_KEY"),
-            os.getenv("OPENAI_API_KEY"),
-            os.getenv("ANTHROPIC_API_KEY"),
-            os.getenv("OPENROUTER_API_KEY"),
-            os.getenv("DEEPSEEK_API_KEY"),
-            os.getenv("NVIDIA_API_KEY"),
-            self.base_url,
-        ]
-        if not any(available_keys):
+        """Validates that credentials or base_url for the selected provider are available."""
+        # Local Ollama or endpoints with custom base_url do not require an API key
+        prov = (self.provider or "").lower().strip()
+        if prov == "ollama" or self.base_url:
+            return
+
+        # If a specific provider was selected
+        if prov in PROVIDER_ENV_VARS:
+            req_vars = PROVIDER_ENV_VARS[prov]
+            if not req_vars:  # No key required for this provider
+                return
+            has_key = bool(self.api_key) or any(os.getenv(v) for v in req_vars)
+            if not has_key:
+                vars_str = " or ".join(f"export {v}='...'" for v in req_vars)
+                raise ValueError(
+                    f"No API Key found for provider '{prov}'.\n"
+                    f"Please specify --api-key or set: {vars_str}"
+                )
+            return
+
+        # If provider is not explicitly set, verify at least one provider key exists
+        all_candidate_keys = [self.api_key]
+        for vars_list in PROVIDER_ENV_VARS.values():
+            for v in vars_list:
+                all_candidate_keys.append(os.getenv(v))
+
+        if not any(all_candidate_keys):
             raise ValueError(
                 "No API Key found.\n"
                 "Please set one of the following environment variables:\n"
-                "  • export GEMINI_API_KEY='...'\n"
+                "  • export GEMINI_API_KEY='...' (or GOOGLE_API_KEY)\n"
                 "  • export OPENAI_API_KEY='...'\n"
                 "  • export ANTHROPIC_API_KEY='...'\n"
                 "  • export OPENROUTER_API_KEY='...'\n"
                 "  • export DEEPSEEK_API_KEY='...'\n"
                 "  • export NVIDIA_API_KEY='...'\n"
-                "Or specify --api-key / --base-url (for local Ollama/vLLM)."
+                "Or specify --api-key / --base-url (for local Ollama/vLLM) / --provider ollama."
             )

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Autonomous multi-step research agent using Gemini for recursive web discovery, synthesis, and verified intelligence dossiers."
 readme = "README.md"
 authors = [{ name = "Shubhransh Gupta" }]
-license = { text = "MIT" }
+license = "MIT"
 keywords = [
     "deep-research",
     "gemini",
@@ -26,14 +26,13 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "google-genai>=3.0.0",
     "rich>=13.0.0",
@@ -41,11 +40,14 @@ dependencies = [
     "duckduckgo-search>=7.0.0",
     "beautifulsoup4>=4.12.0",
     "pydantic>=2.0.0",
+    "markdown>=3.4.0",
+    "pypdf>=4.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
 ]
 
 [project.scripts]

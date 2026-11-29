@@ -7,7 +7,7 @@ import re
 import json
 import logging
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 from .config import ResearchConfig
 from .search import SearchEngine, SearchResult
@@ -15,6 +15,49 @@ from .crawler import WebCrawler, ScrapedDocument
 from .llm import UnifiedLLM
 
 logger = logging.getLogger(__name__)
+
+
+def parse_json_list(text: str) -> List[str]:
+    """
+    Robustly parse a JSON array of strings from LLM output.
+    Handles Markdown code blocks, multiple bracketed expressions,
+    trailing commas, citation numbers like [1], and plain text bullet/numbered lines.
+    """
+    if not text:
+        return []
+
+    candidates = []
+
+    # 1. Attempt extracting from markdown code block ```json [ ... ] ```
+    code_block = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", text, re.DOTALL)
+    if code_block:
+        candidates.append(code_block.group(1).strip())
+
+    # 2. Search for any valid JSON array [ ... ]
+    for match in re.finditer(r"\[(.*?)\]", text, re.DOTALL):
+        candidates.append("[" + match.group(1).strip() + "]")
+
+    for cand in candidates:
+        try:
+            cleaned = re.sub(r",\s*(\])", r"\1", cand)
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, list):
+                str_items = [str(q).strip() for q in parsed if str(q).strip()]
+                # Skip citation numbers or empty list (e.g. [1] or [42])
+                if str_items and not all(q.isdigit() for q in str_items):
+                    return str_items
+        except Exception:
+            continue
+
+    # 3. Fallback: Parse line-by-line bullet or numbered list
+    lines = []
+    for line in text.splitlines():
+        line = line.strip()
+        cleaned = re.sub(r"^[\d\.\-\*\•\)]+\s*", "", line).strip(' "[],\'')
+        if cleaned and len(cleaned) > 3 and not cleaned.startswith("{") and not cleaned.startswith("```"):
+            lines.append(cleaned)
+
+    return lines
 
 
 class DeepResearchAgent:
@@ -55,6 +98,7 @@ class DeepResearchAgent:
             elif self.config.verbose:
                 print(f"[*] {step_msg}")
 
+        topic = topic.strip()
         report_step(f"Starting deep research on: '{topic}'")
 
         # Phase 1: Planning and Query Decomposition
@@ -106,7 +150,9 @@ class DeepResearchAgent:
         report_step("Deep research completed successfully.")
 
         slug = re.sub(r"[^a-zA-Z0-9_-]", "_", topic.lower())[:50].strip("_")
-        timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
+        if not slug:
+            slug = "research_report"
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
         return {
             "topic": topic,
@@ -119,7 +165,7 @@ class DeepResearchAgent:
         }
 
     def _generate_search_queries(self, topic: str) -> List[str]:
-        """Prompt Gemini to break topic down into 3-4 diverse search queries."""
+        """Prompt LLM to break topic down into diverse search queries."""
         prompt = f"""
 You are an expert investigative research director.
 Given the research topic: "{topic}"
@@ -132,14 +178,14 @@ Cover:
 Return ONLY a JSON list of query strings. Example:
 ["query 1", "query 2", "query 3"]
 """
-        response = self._call_llm(prompt)
         try:
-            match = re.search(r"\[.*\]", response, re.DOTALL)
-            if match:
-                queries = json.loads(match.group(0))
-                return [str(q).strip() for q in queries if str(q).strip()][:self.config.max_queries_per_step]
-        except Exception:
-            pass
+            response = self._call_llm(prompt)
+            queries = parse_json_list(response)
+            if queries:
+                return queries[:self.config.max_queries_per_step]
+        except Exception as e:
+            logger.debug(f"Error generating search queries: {e}")
+
         return [f"{topic} overview", f"{topic} latest benchmarks", f"{topic} challenges"]
 
     def _generate_followup_queries(self, topic: str, docs: List[ScrapedDocument]) -> List[str]:
@@ -156,14 +202,14 @@ Generate 2 targeted search queries to resolve these specific gaps.
 Return ONLY a JSON array of query strings. Example:
 ["specific query 1", "specific query 2"]
 """
-        response = self._call_llm(prompt)
         try:
-            match = re.search(r"\[.*\]", response, re.DOTALL)
-            if match:
-                queries = json.loads(match.group(0))
-                return [str(q).strip() for q in queries if str(q).strip()][:2]
-        except Exception:
-            pass
+            response = self._call_llm(prompt)
+            queries = parse_json_list(response)
+            if queries:
+                return queries[:2]
+        except Exception as e:
+            logger.debug(f"Error generating follow-up queries: {e}")
+
         return [f"{topic} detailed analysis", f"{topic} case studies"]
 
     def _synthesize_report(
@@ -174,15 +220,29 @@ Return ONLY a JSON array of query strings. Example:
     ) -> str:
         """
         Synthesizes an extensive, publication-grade research report.
-        Feeds the rich multi-document context to Gemini's large context window.
+        Feeds the rich multi-document context to the LLM.
         """
         context_blocks = []
-        for idx, doc in enumerate(docs, 1):
+        if docs:
+            for idx, doc in enumerate(docs, 1):
+                context_blocks.append(
+                    f"--- SOURCE [{idx}] ---\n"
+                    f"Title: {doc.title}\n"
+                    f"URL: {doc.url}\n"
+                    f"Content:\n{doc.text_content}\n"
+                )
+        elif sources:
+            # Fallback to search snippets if no full documents could be scraped
+            for idx, s in enumerate(sources, 1):
+                context_blocks.append(
+                    f"--- SOURCE [{idx}] ---\n"
+                    f"Title: {s.get('title', 'Unknown')}\n"
+                    f"URL: {s.get('url', '')}\n"
+                    f"Content:\n{s.get('snippet', '')}\n"
+                )
+        else:
             context_blocks.append(
-                f"--- SOURCE [{idx}] ---\n"
-                f"Title: {doc.title}\n"
-                f"URL: {doc.url}\n"
-                f"Content:\n{doc.text_content}\n"
+                f"[No external web sources could be scraped for '{topic}'. Synthesize an authoritative overview based on foundational technical principles.]"
             )
 
         full_context = "\n\n".join(context_blocks)

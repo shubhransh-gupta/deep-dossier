@@ -10,3 +10,7 @@ venv/
 .env.local
 .DS_Store
 research_outputs/
+.coverage
+.pytest_cache/
+htmlcov/
+uv.lock

@@ -7,6 +7,8 @@ on:
         description: 'Topic to research'
         required: true
         default: 'Latest developments in AI reasoning models'
+  schedule:
+    - cron: '0 9 * * 1'
 
 jobs:
   research:
@@ -16,9 +18,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run Deep Dossier
-        uses: shubhransh-gupta/deep-dossier@v1
+        uses: ./
         with:
-          topic: ${{ inputs.topic }}
+          topic: ${{ inputs.topic || 'Latest developments in AI reasoning models' }}
           api-key: ${{ secrets.GEMINI_API_KEY }}
           provider: 'gemini'
           depth: '2'

@@ -2,12 +2,15 @@
 Web crawler and content extractor for deep document analysis.
 """
 
+import io
 import re
 import logging
 from typing import Optional, List, Dict
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
 
 logger = logging.getLogger(__name__)
@@ -31,6 +34,16 @@ class WebCrawler:
         self.timeout = timeout
         self.max_workers = max_workers
         self.session = requests.Session()
+        
+        # Configure robust connection pooling for thread safety and high concurrency
+        adapter = HTTPAdapter(
+            pool_connections=max(20, max_workers * 2),
+            pool_maxsize=max(20, max_workers * 2),
+            max_retries=Retry(total=2, backoff_factor=0.3, status_forcelist=[500, 502, 503, 504])
+        )
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
+
         self.session.headers.update({
             "User-Agent": self.user_agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -42,6 +55,10 @@ class WebCrawler:
         try:
             resp = self.session.get(url, timeout=self.timeout, allow_redirects=True)
             resp.raise_for_status()
+
+            # Fix encoding if headers don't specify charset
+            if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+                resp.encoding = resp.apparent_encoding or "utf-8"
 
             # Check content type
             content_type = resp.headers.get("Content-Type", "").lower()
@@ -85,28 +102,51 @@ class WebCrawler:
             title = soup.find("h1").get_text(strip=True)
 
         # Remove clutter
-        for unwanted in soup(["script", "style", "nav", "footer", "header", "noscript", "svg", "aside"]):
+        for unwanted in soup(["script", "style", "nav", "footer", "header", "noscript", "svg", "aside", "iframe"]):
             unwanted.decompose()
 
-        # Target main content containers if present
-        main_content = (
-            soup.find("article")
-            or soup.find("main")
-            or soup.find("div", {"id": re.compile(r"(content|main|article)", re.I)})
-            or soup.find("div", {"class": re.compile(r"(content|main|article|post)", re.I)})
-            or soup.body
+        # Target candidate main content containers
+        # Prioritize explicit semantic tags <article> or <main>
+        semantic_candidate = soup.find("article") or soup.find("main")
+        
+        # Also find any candidate content/article/post containers
+        content_candidates = soup.find_all(
+            ["div", "section", "article", "main"],
+            {"class": re.compile(r"(content|main|article|post|body|entry)", re.I)}
+        )
+        id_candidates = soup.find_all(
+            ["div", "section"],
+            {"id": re.compile(r"(content|main|article|post|body)", re.I)}
         )
 
-        if not main_content:
-            text = soup.get_text(separator="\n", strip=True)
+        all_candidates = []
+        if semantic_candidate:
+            all_candidates.append(semantic_candidate)
+        all_candidates.extend(content_candidates)
+        all_candidates.extend(id_candidates)
+
+        # Select the candidate with highest substantive text length to avoid small metadata divs
+        best_container = None
+        max_text_len = 0
+        for cand in all_candidates:
+            t = cand.get_text(strip=True)
+            if len(t) > max_text_len:
+                max_text_len = len(t)
+                best_container = cand
+
+        # Fallback to body or entire soup if container is too small or missing
+        if best_container is not None and max_text_len >= 250:
+            text = best_container.get_text(separator="\n", strip=True)
+        elif soup.body:
+            text = soup.body.get_text(separator="\n", strip=True)
         else:
-            text = main_content.get_text(separator="\n", strip=True)
+            text = soup.get_text(separator="\n", strip=True)
 
         # Normalize extra blank lines
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         cleaned_text = "\n\n".join(lines)
 
-        # Cap text length to avoid token explosion (e.g. 50,000 characters per document)
+        # Cap text length to avoid token explosion (e.g. 60,000 characters per document)
         if len(cleaned_text) > 60000:
             cleaned_text = cleaned_text[:60000] + "\n...[truncated for length]..."
 
@@ -121,25 +161,28 @@ class WebCrawler:
     def _extract_pdf(self, content: bytes, url: str) -> ScrapedDocument:
         """Extract text from PDF if pypdf or PyPDF2 is available, otherwise basic raw fallback."""
         try:
-            import io
             import pypdf
             reader = pypdf.PdfReader(io.BytesIO(content))
             text = ""
-            for page in reader.pages[:20]:  # First 20 pages max
-                text += page.extract_text() + "\n"
+            for page in reader.pages[:25]:  # First 25 pages max
+                extracted = page.extract_text()
+                if extracted:
+                    text += extracted + "\n"
+            cleaned_text = text.strip()
             return ScrapedDocument(
                 url=url,
                 title=f"PDF Document: {url.split('/')[-1]}",
-                text_content=text.strip(),
-                char_count=len(text),
-                success=True,
+                text_content=cleaned_text,
+                char_count=len(cleaned_text),
+                success=bool(cleaned_text),
+                error=None if cleaned_text else "Empty PDF content",
             )
-        except Exception:
+        except Exception as e:
             return ScrapedDocument(
                 url=url,
                 title=f"PDF: {url.split('/')[-1]}",
-                text_content="[Binary PDF content could not be parsed without pypdf]",
+                text_content="",
                 char_count=0,
                 success=False,
-                error="pypdf not installed",
+                error=f"PDF extraction error: {e}",
             )
