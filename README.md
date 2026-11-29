@@ -1,18 +1,26 @@
 # ⚡ Deep Dossier
 
-[![Documentation](https://img.shields.io/badge/Documentation-Apple%20HIG%20Style-blue?style=for-the-badge&logo=vercel)](https://agent-docs-coral.vercel.app)
-[![GitHub Stars](https://img.shields.io/github/stars/shubhransh-gupta/deep-dossier?style=for-the-badge&color=2997ff)](https://github.com/shubhransh-gupta/deep-dossier/stargazers)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
-
-> **📖 Live Documentation & Interactive FAQs:** [https://agent-docs-coral.vercel.app](https://agent-docs-coral.vercel.app)
+<p align="center">
+  <img src="assets/banner.svg" alt="Deep Dossier — Autonomous Multi-Step Deep Research Agent" width="100%" />
+</p>
 
 <p align="center">
-  <img src="assets/demo.svg" alt="Deep Dossier Live Terminal Demo" width="100%" />
+  <a href="https://pypi.org/project/deep-dossier/"><img src="https://img.shields.io/pypi/v/deep-dossier?color=38bdf8&style=for-the-badge&logo=pypi" alt="PyPI Version" /></a>
+  <a href="https://github.com/shubhransh-gupta/deep-dossier/actions"><img src="https://img.shields.io/badge/Tests-37%20Passed-34d399?style=for-the-badge&logo=pytest" alt="Tests 37 Passed" /></a>
+  <a href="https://agent-docs-coral.vercel.app"><img src="https://img.shields.io/badge/Documentation-Apple%20HIG%20Style-blue?style=for-the-badge&logo=vercel" alt="Documentation" /></a>
+  <a href="https://github.com/shubhransh-gupta/deep-dossier/stargazers"><img src="https://img.shields.io/github/stars/shubhransh-gupta/deep-dossier?style=for-the-badge&color=2997ff" alt="GitHub Stars" /></a>
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge" alt="License: MIT" /></a>
 </p>
+
+> **📖 Live Documentation & Interactive FAQs:** [https://agent-docs-coral.vercel.app](https://agent-docs-coral.vercel.app)
 
 An open-source autonomous multi-step research agent with **universal model support**.
 
 Deep Dossier decomposes complex research prompts into targeted search plans, recursively crawls dozens of web pages and documents in parallel, resolves information gaps, and produces publication-grade Markdown and interactive HTML dossiers with verified in-text citations.
+
+<p align="center">
+  <img src="assets/demo.svg" alt="Deep Dossier Live Terminal Demo" width="100%" />
+</p>
 
 ## 🌐 Universal Model Support (Bring Your Own Key)
 
@@ -20,7 +28,7 @@ Deep Dossier is model-agnostic. Choose your preferred AI provider or run complet
 
 | Provider | Supported Models | Environment Variable |
 | :--- | :--- | :--- |
-| **Google Gemini** | `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-1.5-pro` | `export GEMINI_API_KEY="..."` |
+| **Google Gemini** | `gemini-3-flash-preview`, `gemini-3.8-flash`, `gemini-2.5-flash` | `export GEMINI_API_KEY="..."` or `GOOGLE_API_KEY` |
 | **Anthropic Claude** | `claude-3-5-sonnet-20241022`, `claude-3-7-sonnet`, `claude-3-opus` | `export ANTHROPIC_API_KEY="..."` |
 | **OpenAI** | `gpt-4o`, `gpt-4o-mini`, `o1`, `o3-mini` | `export OPENAI_API_KEY="..."` |
 | **DeepSeek** | `deepseek-chat`, `deepseek-reasoner` | `export DEEPSEEK_API_KEY="..."` |
