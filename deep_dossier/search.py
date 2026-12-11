@@ -1,11 +1,11 @@
 """
-Search module providing search capabilities via DuckDuckGo and custom search backends.
+Search module providing search capabilities via DuckDuckGo, arXiv, and Semantic Scholar.
 """
 
-import time
 import logging
 import urllib.parse
-from typing import List, Dict, Optional
+import xml.etree.ElementTree as ET
+from typing import List, Optional
 from dataclasses import dataclass
 import requests
 from bs4 import BeautifulSoup
@@ -22,26 +22,137 @@ class SearchResult:
 
 
 class SearchEngine:
-    """Multi-backend search engine supporting DuckDuckGo and fallback methods."""
+    """Multi-backend search engine supporting DuckDuckGo, arXiv, and Semantic Scholar."""
 
-    def __init__(self, timeout: int = 15):
+    ARXIV_API_URL = "https://export.arxiv.org/api/query"
+    SEMANTIC_SCHOLAR_API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+
+    def __init__(self, timeout: int = 15, source_mode: str = "all"):
         self.timeout = timeout
+        self.source_mode = source_mode  # "web", "academic", or "all"
 
-    def search(self, query: str, max_results: int = 5) -> List[SearchResult]:
-        """Perform search with retries and fallback."""
+    def search(
+        self,
+        query: str,
+        max_results: int = 5,
+        source_mode: Optional[str] = None,
+    ) -> List[SearchResult]:
+        """Perform search across configured backends with deduplication and fallback."""
+        mode = (source_mode or self.source_mode or "all").lower()
         results: List[SearchResult] = []
-        try:
-            results = self._search_duckduckgo(query, max_results)
-            if results:
-                return results
-        except Exception as e:
-            logger.warning(f"DuckDuckGo search failed for '{query}': {e}")
+        seen_urls = set()
 
-        # Fallback search if DDG failed or returned empty
-        try:
-            results = self._search_html_fallback(query, max_results)
-        except Exception as e:
-            logger.error(f"Fallback search also failed for '{query}': {e}")
+        def _add_unique(items: List[SearchResult]):
+            for item in items:
+                if item.url and item.url not in seen_urls:
+                    seen_urls.add(item.url)
+                    results.append(item)
+
+        if mode in ("academic", "all"):
+            acad_limit = max_results if mode == "academic" else max(1, max_results // 2)
+            try:
+                _add_unique(self._search_arxiv(query, max_results=acad_limit))
+            except Exception as e:
+                logger.debug(f"arXiv search failed for '{query}': {e}")
+
+            try:
+                _add_unique(self._search_semantic_scholar(query, max_results=acad_limit))
+            except Exception as e:
+                logger.debug(f"Semantic Scholar search failed for '{query}': {e}")
+
+        if mode in ("web", "all"):
+            web_results: List[SearchResult] = []
+            try:
+                web_results = self._search_duckduckgo(query, max_results)
+            except Exception as e:
+                logger.warning(f"DuckDuckGo search failed for '{query}': {e}")
+
+            if not web_results:
+                try:
+                    web_results = self._search_html_fallback(query, max_results)
+                except Exception as e:
+                    logger.error(f"Fallback search also failed for '{query}': {e}")
+
+            _add_unique(web_results)
+
+        return results[: max_results * 2] if mode == "all" else results[:max_results]
+
+    def _search_arxiv(self, query: str, max_results: int = 3) -> List[SearchResult]:
+        """Query arXiv Atom API for peer-reviewed preprints and papers."""
+        params = {
+            "search_query": f"all:{query}",
+            "start": 0,
+            "max_results": max_results,
+            "sortBy": "relevance",
+            "sortOrder": "descending",
+        }
+        resp = requests.get(self.ARXIV_API_URL, params=params, timeout=self.timeout)
+        resp.raise_for_status()
+
+        root = ET.fromstring(resp.text)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        results: List[SearchResult] = []
+
+        for entry in root.findall("atom:entry", ns):
+            title_el = entry.find("atom:title", ns)
+            summary_el = entry.find("atom:summary", ns)
+            id_el = entry.find("atom:id", ns)
+            published_el = entry.find("atom:published", ns)
+
+            title = " ".join((title_el.text or "").split()) if title_el is not None else ""
+            summary = " ".join((summary_el.text or "").split()) if summary_el is not None else ""
+            url = (id_el.text or "").strip() if id_el is not None else ""
+            published = (published_el.text or "")[:10] if published_el is not None else ""
+
+            if url and title:
+                prefix = f"[arXiv {published}] " if published else "[arXiv] "
+                results.append(
+                    SearchResult(
+                        title=title,
+                        url=url,
+                        snippet=f"{prefix}{summary[:450]}",
+                        source="arxiv",
+                    )
+                )
+
+        return results
+
+    def _search_semantic_scholar(self, query: str, max_results: int = 3) -> List[SearchResult]:
+        """Query Semantic Scholar Graph API for academic papers and citation counts."""
+        params = {
+            "query": query,
+            "limit": max_results,
+            "fields": "title,abstract,url,year,citationCount,openAccessPdf",
+        }
+        resp = requests.get(self.SEMANTIC_SCHOLAR_API_URL, params=params, timeout=self.timeout)
+        resp.raise_for_status()
+
+        data = resp.json()
+        results: List[SearchResult] = []
+        for paper in data.get("data", []):
+            title = (paper.get("title") or "").strip()
+            open_pdf = paper.get("openAccessPdf") or {}
+            url = (open_pdf.get("url") or paper.get("url") or "").strip()
+            abstract = (paper.get("abstract") or "").strip()
+            year = paper.get("year")
+            citations = paper.get("citationCount")
+
+            meta_parts = []
+            if year:
+                meta_parts.append(str(year))
+            if citations is not None:
+                meta_parts.append(f"{citations} citations")
+            meta_tag = f"[Semantic Scholar: {', '.join(meta_parts)}] " if meta_parts else "[Semantic Scholar] "
+
+            if url and title:
+                results.append(
+                    SearchResult(
+                        title=title,
+                        url=url,
+                        snippet=f"{meta_tag}{abstract[:450]}",
+                        source="semantic_scholar",
+                    )
+                )
 
         return results
 
@@ -89,7 +200,6 @@ class SearchEngine:
             if title_tag:
                 raw_link = title_tag.get("href", "")
                 clean_url = raw_link
-                # Unpack DuckDuckGo redirect uddg parameter if present
                 if "uddg=" in raw_link:
                     parsed_qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_link).query)
                     if "uddg" in parsed_qs:

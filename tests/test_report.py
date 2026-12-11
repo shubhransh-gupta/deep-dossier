@@ -64,6 +64,53 @@ def test_generate_html_report_branding_and_sources():
     assert "Synthesized via: Anthropic" in html
 
 
+def test_generate_html_report_hypotheses_and_verification():
+    data = {
+        "topic": "Hypothesis & Audit Test",
+        "markdown_report": "# Report\n\nContent.",
+        "sources": [
+            {
+                "title": "Primary Paper",
+                "url": "https://arxiv.org/abs/2601.1",
+                "credibility_score": 92,
+                "credibility_tier": "Tier 1: Primary / Academic",
+            }
+        ],
+        "hypotheses": [
+            {
+                "id": "H1",
+                "statement": "Test hypothesis statement.",
+                "confidence": 0.85,
+                "status": "supported",
+                "supporting_sources": [1],
+                "evidence_summary": "Backed by paper [1].",
+                "falsification_criteria": "Disproven if metric < 10.",
+            }
+        ],
+        "verification": {
+            "overall_score": 88,
+            "verified_count": 3,
+            "disputed_count": 0,
+            "unverified_count": 1,
+            "summary": "High factual alignment.",
+            "checks": [
+                {
+                    "claim": "Metric is 42%.",
+                    "verdict": "verified",
+                    "supporting_sources": [1],
+                    "notes": "Confirmed in source [1].",
+                }
+            ],
+        },
+    }
+    html = generate_html_report(data)
+    assert "Credibility: 92/100" in html
+    assert "Testable Hypotheses" in html
+    assert "Test hypothesis statement." in html
+    assert "Adversarial Verification Audit (Score: 88/100)" in html
+    assert "Metric is 42%." in html
+
+
 def test_fallback_markdown_renderer():
     md = """
 # Heading 1

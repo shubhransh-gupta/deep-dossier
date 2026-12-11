@@ -102,14 +102,83 @@ def generate_html_report(data: Dict[str, Any]) -> str:
     for idx, s in enumerate(sources, 1):
         url = html_lib.escape(s.get("url", "#"))
         stitle = html_lib.escape(s.get("title") or url)
+        cred_score = s.get("credibility_score")
+        cred_tier = html_lib.escape(str(s.get("credibility_tier", "")))
+        cred_badge = ""
+        if cred_score is not None:
+            cred_badge = f'<span class="cred-badge">Credibility: {cred_score}/100 &bull; {cred_tier}</span>'
         sources_html += f"""
         <div class="source-card">
             <span class="source-num">[{idx}]</span>
             <div class="source-info">
                 <a href="{url}" target="_blank" rel="noopener noreferrer" class="source-title">{stitle}</a>
                 <span class="source-url">{url}</span>
+                {cred_badge}
             </div>
         </div>
+        """
+
+    hypotheses = data.get("hypotheses") or []
+    hypotheses_html = ""
+    if hypotheses:
+        cards = []
+        for h in hypotheses:
+            hid = html_lib.escape(str(h.get("id", "H")))
+            stmt = html_lib.escape(str(h.get("statement", "")))
+            status = html_lib.escape(str(h.get("status", "inconclusive")).upper())
+            conf = h.get("confidence", 0.5)
+            ev = html_lib.escape(str(h.get("evidence_summary", "")))
+            fals = html_lib.escape(str(h.get("falsification_criteria", "")))
+            srcs = ", ".join(f"[{i}]" for i in h.get("supporting_sources", []))
+            cards.append(f"""
+            <div class="source-card" style="flex-direction:column;gap:0.5rem;">
+                <div style="display:flex;justify-content:space-between;width:100%;align-items:center;">
+                    <span class="source-num">{hid} &bull; {status}</span>
+                    <span class="cred-badge">Confidence: {int(float(conf)*100)}% {('• Sources: ' + srcs) if srcs else ''}</span>
+                </div>
+                <div style="color:#ffffff;font-weight:600;">{stmt}</div>
+                {f'<div style="color:#cbd5e1;font-size:0.9rem;"><strong>Evidence:</strong> {ev}</div>' if ev else ''}
+                {f'<div style="color:var(--text-muted);font-size:0.85rem;"><strong>Falsification criteria:</strong> {fals}</div>' if fals else ''}
+            </div>
+            """)
+        hypotheses_html = f"""
+        <section class="sources-section">
+            <h2>Testable Hypotheses &amp; Evidence Matrix ({len(hypotheses)})</h2>
+            {''.join(cards)}
+        </section>
+        """
+
+    verification = data.get("verification")
+    verification_html = ""
+    if isinstance(verification, dict):
+        v_score = verification.get("overall_score", 0)
+        v_summary = html_lib.escape(str(verification.get("summary", "")))
+        v_verified = verification.get("verified_count", 0)
+        v_disputed = verification.get("disputed_count", 0)
+        v_unverified = verification.get("unverified_count", 0)
+        checks_cards = []
+        for c in verification.get("checks", []):
+            c_claim = html_lib.escape(str(c.get("claim", "")))
+            c_verdict = html_lib.escape(str(c.get("verdict", "unverified")).upper())
+            c_notes = html_lib.escape(str(c.get("notes", "")))
+            checks_cards.append(f"""
+            <div class="source-card" style="flex-direction:column;gap:0.35rem;">
+                <div style="display:flex;justify-content:space-between;width:100%;">
+                    <span class="source-num">{c_verdict}</span>
+                </div>
+                <div style="color:#ffffff;font-size:0.95rem;">{c_claim}</div>
+                {f'<div style="color:var(--text-muted);font-size:0.85rem;">{c_notes}</div>' if c_notes else ''}
+            </div>
+            """)
+        verification_html = f"""
+        <section class="sources-section">
+            <h2>Adversarial Verification Audit (Score: {v_score}/100)</h2>
+            <p style="color:var(--text-muted);margin-bottom:1rem;">
+                Verified: {v_verified} &bull; Disputed: {v_disputed} &bull; Unverified: {v_unverified}
+                {(' — ' + v_summary) if v_summary else ''}
+            </p>
+            {''.join(checks_cards)}
+        </section>
         """
 
     html = f"""<!DOCTYPE html>
@@ -292,6 +361,18 @@ def generate_html_report(data: Dict[str, Any]) -> str:
             color: var(--text-muted);
             font-size: 0.8rem;
             word-break: break-all;
+            display: block;
+        }}
+        .cred-badge {{
+            display: inline-block;
+            margin-top: 0.35rem;
+            font-size: 0.75rem;
+            color: var(--success);
+            background: rgba(52, 211, 153, 0.1);
+            border: 1px solid rgba(52, 211, 153, 0.25);
+            padding: 0.15rem 0.55rem;
+            border-radius: 9999px;
+            font-family: 'JetBrains Mono', monospace;
         }}
         footer {{
             text-align: center;
@@ -318,6 +399,10 @@ def generate_html_report(data: Dict[str, Any]) -> str:
         <main class="content">
             {rendered_body}
         </main>
+
+        {hypotheses_html}
+
+        {verification_html}
 
         <section class="sources-section">
             <h2>Verified Citations & Bibliography ({len(sources)})</h2>
