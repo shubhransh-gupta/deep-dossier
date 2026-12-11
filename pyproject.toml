@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deep-dossier"
-version = "1.1.0"
+version = "1.2.0"
 description = "Autonomous multi-step research agent using Gemini for recursive web discovery, synthesis, and verified intelligence dossiers."
 readme = "README.md"
 authors = [{ name = "Shubhransh Gupta" }]
@@ -52,6 +52,7 @@ dev = [
 
 [project.scripts]
 deep-dossier = "deep_dossier.cli:main"
+deep-dossier-mcp = "deep_dossier.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["deep_dossier*"]

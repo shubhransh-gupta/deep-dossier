@@ -35,7 +35,7 @@ def test_search_primary_success(mock_ddg):
     mock_ddg.return_value = [
         SearchResult(title="Result 1", url="https://example.com/1", snippet="Snippet 1")
     ]
-    engine = SearchEngine()
+    engine = SearchEngine(source_mode="web")
     results = engine.search("test query")
     assert len(results) == 1
     assert results[0].title == "Result 1"

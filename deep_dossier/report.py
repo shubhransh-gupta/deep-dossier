@@ -80,6 +80,43 @@ def _render_fallback_markdown(text: str) -> str:
     return "\n".join(lines)
 
 
+def generate_evidence_mermaid(data: Dict[str, Any]) -> str:
+    """Build a Mermaid flowchart mapping Topic -> Hypotheses -> Credible Sources -> Verification."""
+    topic = str(data.get("topic", "Research Topic")).replace('"', "'")[:60]
+    hypotheses = data.get("hypotheses") or []
+    sources = data.get("sources") or []
+    verification = data.get("verification")
+
+    if not hypotheses and not sources:
+        return ""
+
+    lines = ["flowchart LR", f'    T["{topic}"]']
+
+    for h in hypotheses[:5]:
+        hid = re.sub(r"[^a-zA-Z0-9_]", "_", str(h.get("id", "H")))
+        stmt = str(h.get("statement", ""))[:45].replace('"', "'")
+        conf = int(float(h.get("confidence", 0.5)) * 100)
+        lines.append(f'    {hid}["{hid}: {stmt}... ({conf}%)"]')
+        lines.append(f"    T --> {hid}")
+        for s_idx in (h.get("supporting_sources") or [])[:4]:
+            lines.append(f"    {hid} --> S{s_idx}")
+
+    for idx, s in enumerate(sources[:6], 1):
+        stitle = str(s.get("title") or s.get("url", f"Source {idx}"))[:38].replace('"', "'")
+        score = s.get("credibility_score")
+        label = f"[{idx}] {stitle}" + (f" ({score}/100)" if score is not None else "")
+        lines.append(f'    S{idx}["{label}"]')
+        if not hypotheses:
+            lines.append(f"    T --> S{idx}")
+
+    if isinstance(verification, dict):
+        v_score = verification.get("overall_score", 0)
+        lines.append(f'    V["Adversarial Audit: {v_score}/100"]')
+        lines.append("    T -.-> V")
+
+    return "\n".join(lines)
+
+
 def generate_html_report(data: Dict[str, Any]) -> str:
     """Generates an executive-grade HTML report with modern dark theme and responsive typography."""
     title = html_lib.escape(data.get("topic", "Research Report"))
@@ -104,11 +141,18 @@ def generate_html_report(data: Dict[str, Any]) -> str:
         stitle = html_lib.escape(s.get("title") or url)
         cred_score = s.get("credibility_score")
         cred_tier = html_lib.escape(str(s.get("credibility_tier", "")))
+        tier_key = "all"
+        if "Tier 1" in cred_tier:
+            tier_key = "tier1"
+        elif "Tier 2" in cred_tier:
+            tier_key = "tier2"
+        elif cred_tier:
+            tier_key = "tier3"
         cred_badge = ""
         if cred_score is not None:
             cred_badge = f'<span class="cred-badge">Credibility: {cred_score}/100 &bull; {cred_tier}</span>'
         sources_html += f"""
-        <div class="source-card">
+        <div class="source-card" data-tier="{tier_key}">
             <span class="source-num">[{idx}]</span>
             <div class="source-info">
                 <a href="{url}" target="_blank" rel="noopener noreferrer" class="source-title">{stitle}</a>
@@ -374,6 +418,40 @@ def generate_html_report(data: Dict[str, Any]) -> str:
             border-radius: 9999px;
             font-family: 'JetBrains Mono', monospace;
         }}
+        .toolbar {{
+            display: flex;
+            gap: 0.5rem;
+            flex-wrap: wrap;
+            margin: 1rem 0;
+        }}
+        .filter-btn, .print-btn {{
+            background: var(--surface);
+            color: var(--text-main);
+            border: 1px solid var(--surface-border);
+            padding: 0.35rem 0.75rem;
+            border-radius: 0.4rem;
+            cursor: pointer;
+            font-size: 0.8rem;
+            font-family: inherit;
+        }}
+        .filter-btn.active, .filter-btn:hover, .print-btn:hover {{
+            border-color: var(--primary);
+            color: var(--primary);
+        }}
+        .mermaid-box {{
+            background: var(--surface);
+            border: 1px solid var(--surface-border);
+            border-radius: 1rem;
+            padding: 1.5rem;
+            margin-bottom: 2rem;
+            overflow-x: auto;
+        }}
+        @media print {{
+            body {{ background: #ffffff; color: #0f172a; padding: 1rem; }}
+            .content, .source-card, .mermaid-box {{ background: #ffffff; border-color: #cbd5e1; box-shadow: none; }}
+            .content p, .content li, h1, h2 {{ color: #0f172a !important; }}
+            .toolbar, .print-btn {{ display: none !important; }}
+        }}
         footer {{
             text-align: center;
             color: var(--text-muted);
@@ -393,8 +471,11 @@ def generate_html_report(data: Dict[str, Any]) -> str:
                 <span>Generated: {timestamp}</span>
                 <span>Sources verified: {len(sources)}</span>
                 <span>Synthesized via: {provider_name}</span>
+                <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
             </div>
         </header>
+
+        {f'<section class="mermaid-box"><h2 style="margin-bottom:1rem;font-size:1.25rem;color:#ffffff;">Evidence &amp; Hypothesis Flow</h2><pre class="mermaid">{html_lib.escape(generate_evidence_mermaid(data))}</pre></section>' if generate_evidence_mermaid(data) else ''}
 
         <main class="content">
             {rendered_body}
@@ -406,6 +487,12 @@ def generate_html_report(data: Dict[str, Any]) -> str:
 
         <section class="sources-section">
             <h2>Verified Citations & Bibliography ({len(sources)})</h2>
+            <div class="toolbar">
+                <button class="filter-btn active" onclick="filterSources('all', this)">All Sources</button>
+                <button class="filter-btn" onclick="filterSources('tier1', this)">Tier 1 (Academic/Primary)</button>
+                <button class="filter-btn" onclick="filterSources('tier2', this)">Tier 2 (Authoritative)</button>
+                <button class="filter-btn" onclick="filterSources('tier3', this)">General Web</button>
+            </div>
             {sources_html if sources_html else '<p style="color:var(--text-muted);">No external citations collected.</p>'}
         </section>
 
@@ -413,6 +500,19 @@ def generate_html_report(data: Dict[str, Any]) -> str:
             Generated by <a href="https://github.com/shubhransh-gupta/deep-dossier" style="color:var(--primary);text-decoration:none;">Deep Dossier</a> &bull; Autonomous Multi-Step AI Agent
         </footer>
     </div>
+    <script>
+        function filterSources(tier, btn) {{
+            document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+            if (btn) btn.classList.add('active');
+            document.querySelectorAll('.sources-section .source-card[data-tier]').forEach(card => {{
+                card.style.display = (tier === 'all' || card.dataset.tier === tier) ? 'flex' : 'none';
+            }});
+        }}
+    </script>
+    <script type="module">
+        import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+        mermaid.initialize({{ startOnLoad: true, theme: 'dark' }});
+    </script>
 </body>
 </html>
 """

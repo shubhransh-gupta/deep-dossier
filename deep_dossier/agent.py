@@ -5,6 +5,7 @@ Core DeepResearchAgent orchestrator leveraging Gemini for autonomous multi-step 
 import os
 import re
 import json
+import time
 import logging
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
@@ -16,6 +17,8 @@ from .llm import UnifiedLLM
 from .credibility import CredibilityScorer
 from .hypothesis import HypothesisEngine, Hypothesis
 from .verifier import ClaimVerifier, VerificationReport
+from .cache import ResearchCache
+from .local_ingest import ingest_local_directory
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +95,14 @@ class DeepResearchAgent:
         self.credibility_scorer = CredibilityScorer()
         self.hypothesis_engine = HypothesisEngine()
         self.claim_verifier = ClaimVerifier()
+        self.cache = (
+            ResearchCache(
+                db_path=self.config.cache_dir,
+                ttl_seconds=self.config.cache_ttl_seconds,
+            )
+            if self.config.use_cache
+            else None
+        )
 
     def _call_llm(self, prompt: str, system_instruction: Optional[str] = None) -> str:
         """Invokes the unified multi-provider LLM."""
@@ -107,6 +118,8 @@ class DeepResearchAgent:
             elif self.config.verbose:
                 print(f"[*] {step_msg}")
 
+        start_time = time.time()
+        cache_hits = 0
         topic = topic.strip()
         report_step(f"Starting deep research on: '{topic}'")
 
@@ -116,8 +129,22 @@ class DeepResearchAgent:
         report_step(f"Generated {len(initial_queries)} research angles: {', '.join(initial_queries)}")
 
         all_scraped_docs: Dict[str, ScrapedDocument] = {}
-        all_sources: List[Dict[str, str]] = []
+        all_sources: List[Dict[str, Any]] = []
         visited_urls = set()
+
+        # Optional Hybrid Local Document Ingestion
+        if self.config.local_dir:
+            report_step(f"Ingesting local documents from: {self.config.local_dir}")
+            local_docs = ingest_local_directory(self.config.local_dir)
+            for ldoc in local_docs:
+                visited_urls.add(ldoc.url)
+                all_scraped_docs[ldoc.url] = ldoc
+                all_sources.append({
+                    "title": ldoc.title,
+                    "url": ldoc.url,
+                    "snippet": ldoc.text_content[:300],
+                })
+            report_step(f"Loaded {len(local_docs)} local primary documents.")
 
         current_queries = initial_queries
 
@@ -127,7 +154,27 @@ class DeepResearchAgent:
 
             new_urls = []
             for q in current_queries:
-                search_results = self.search_engine.search(q, max_results=self.config.breadth)
+                cached_search = (
+                    self.cache.get_search(q, self.config.source_mode, self.config.breadth)
+                    if self.cache
+                    else None
+                )
+                if cached_search is not None:
+                    cache_hits += 1
+                    search_results = [SearchResult(**r) for r in cached_search]
+                else:
+                    search_results = self.search_engine.search(q, max_results=self.config.breadth)
+                    if self.cache and search_results:
+                        self.cache.set_search(
+                            q,
+                            self.config.source_mode,
+                            self.config.breadth,
+                            [
+                                {"title": r.title, "url": r.url, "snippet": r.snippet, "source": r.source}
+                                for r in search_results
+                            ],
+                        )
+
                 for res in search_results:
                     if res.url not in visited_urls and len(visited_urls) < self.config.max_sources_to_scrape:
                         visited_urls.add(res.url)
@@ -138,10 +185,34 @@ class DeepResearchAgent:
                 report_step("No new URLs found in this pass. Proceeding to synthesis...")
                 break
 
-            report_step(f"Crawling {len(new_urls)} primary sources in parallel...")
-            scraped = self.crawler.scrape_urls(new_urls)
-            for doc in scraped:
-                all_scraped_docs[doc.url] = doc
+            urls_to_crawl = []
+            for u in new_urls:
+                cached_doc = self.cache.get_document(u) if self.cache else None
+                if cached_doc is not None:
+                    cache_hits += 1
+                    doc_obj = ScrapedDocument(**cached_doc)
+                    if doc_obj.success and doc_obj.char_count > 100:
+                        all_scraped_docs[u] = doc_obj
+                else:
+                    urls_to_crawl.append(u)
+
+            if urls_to_crawl:
+                report_step(f"Crawling {len(urls_to_crawl)} primary sources in parallel...")
+                scraped = self.crawler.scrape_urls(urls_to_crawl)
+                for doc in scraped:
+                    all_scraped_docs[doc.url] = doc
+                    if self.cache:
+                        self.cache.set_document(
+                            doc.url,
+                            {
+                                "url": doc.url,
+                                "title": doc.title,
+                                "text_content": doc.text_content,
+                                "char_count": doc.char_count,
+                                "success": doc.success,
+                                "error": doc.error,
+                            },
+                        )
 
             total_chars = sum(d.char_count for d in all_scraped_docs.values())
             report_step(f"Aggregated {len(all_scraped_docs)} documents ({total_chars:,} characters of raw knowledge).")
@@ -215,6 +286,10 @@ class DeepResearchAgent:
             slug = "research_report"
         timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
+        total_chars = sum(d.char_count for d in all_scraped_docs.values())
+        elapsed = round(time.time() - start_time, 2)
+        est_tokens = (total_chars + len(markdown_report)) // 4
+
         return {
             "topic": topic,
             "slug": slug,
@@ -224,7 +299,12 @@ class DeepResearchAgent:
             "hypotheses": [h.to_dict() for h in hypotheses],
             "verification": verification.to_dict() if verification else None,
             "document_count": len(all_scraped_docs),
-            "total_chars_analyzed": sum(d.char_count for d in all_scraped_docs.values()),
+            "total_chars_analyzed": total_chars,
+            "telemetry": {
+                "elapsed_seconds": elapsed,
+                "estimated_tokens": est_tokens,
+                "cache_hits": cache_hits,
+            },
         }
 
     def _build_evidence_blocks(

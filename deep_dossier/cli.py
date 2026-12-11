@@ -2,6 +2,7 @@
 Command-line interface for Deep Dossier with rich terminal styling.
 """
 
+import os
 import sys
 import argparse
 from pathlib import Path
@@ -10,7 +11,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from . import __version__
-from .config import ResearchConfig
+from .config import ResearchConfig, PROVIDER_ENV_VARS
 from .agent import DeepResearchAgent
 from .report import save_reports
 
@@ -25,6 +26,52 @@ BANNER = """[bold cyan]
 [/bold cyan]
 [dim]⚡ Autonomous Multi-Step Research Agent • Gemini | Claude | GPT | DeepSeek | Nemotron | Ollama[/dim]
 """
+
+
+def run_doctor() -> int:
+    """Run environment and connectivity diagnostics for Deep Dossier."""
+    import platform
+    import requests
+
+    table = Table(title=f"Deep Dossier v{__version__} — System Diagnostics", border_style="cyan")
+    table.add_column("Check", style="cyan", no_wrap=True)
+    table.add_column("Status", style="white")
+    table.add_column("Details", style="dim")
+
+    table.add_row("Python Runtime", "[green]OK[/green]", platform.python_version())
+
+    # Check configured API keys
+    configured = [
+        f"{prov} ({v})"
+        for prov, vars_list in PROVIDER_ENV_VARS.items()
+        for v in vars_list
+        if os.getenv(v)
+    ]
+    if configured:
+        table.add_row("LLM API Keys", "[green]FOUND[/green]", ", ".join(configured))
+    else:
+        table.add_row("LLM API Keys", "[yellow]NONE[/yellow]", "Set GEMINI_API_KEY / OPENAI_API_KEY or use Ollama")
+
+    # Check local Ollama
+    try:
+        r = requests.get("http://localhost:11434/api/tags", timeout=2)
+        if r.status_code == 200:
+            models = [m.get("name") for m in r.json().get("models", [])[:3]]
+            table.add_row("Local Ollama", "[green]ONLINE[/green]", ", ".join(models) or "Running")
+        else:
+            table.add_row("Local Ollama", "[yellow]OFFLINE[/yellow]", f"HTTP {r.status_code}")
+    except Exception:
+        table.add_row("Local Ollama", "[dim]NOT RUNNING[/dim]", "http://localhost:11434 unreachable")
+
+    # Check arXiv API reachability
+    try:
+        r = requests.get("https://export.arxiv.org/api/query?search_query=all:ai&max_results=1", timeout=4)
+        table.add_row("arXiv Connector", "[green]OK[/green]" if r.status_code == 200 else "[yellow]WARN[/yellow]", f"HTTP {r.status_code}")
+    except Exception as e:
+        table.add_row("arXiv Connector", "[yellow]UNREACHABLE[/yellow]", str(e)[:50])
+
+    console.print(table)
+    return 0
 
 
 def main():
@@ -43,6 +90,8 @@ def main():
     parser.add_argument("--base-url", type=str, default=None, help="Custom API Base URL (for Ollama, vLLM, or self-hosted endpoints)")
     parser.add_argument("--sources", choices=["web", "academic", "all"], default="all", help="Search backends to query: web, academic (arXiv + Semantic Scholar), or all (default: all)")
     parser.add_argument("--min-credibility", type=int, default=0, help="Minimum source credibility score (0-100) required for synthesis (default: 0)")
+    parser.add_argument("--local-dir", type=str, default=None, help="Local directory of PDFs/Markdown/text files to include in hybrid research")
+    parser.add_argument("--no-cache", action="store_true", help="Disable SQLite search and document caching")
     parser.add_argument("--no-hypotheses", action="store_true", help="Disable grounded hypothesis generation")
     parser.add_argument("--no-verify", action="store_true", help="Disable adversarial claim verification pass")
     parser.add_argument("--no-html", action="store_true", help="Disable HTML report generation")
@@ -50,6 +99,9 @@ def main():
     args = parser.parse_args()
 
     console.print(BANNER)
+
+    if args.topic and args.topic.strip().lower() == "doctor":
+        sys.exit(run_doctor())
 
     topic = args.topic
     if not topic:
@@ -74,6 +126,8 @@ def main():
         generate_html=not args.no_html,
         source_mode=args.sources,
         min_credibility=args.min_credibility,
+        local_dir=Path(args.local_dir) if args.local_dir else None,
+        use_cache=not args.no_cache,
         enable_hypotheses=not args.no_hypotheses,
         enable_verification=not args.no_verify,
     )
@@ -135,9 +189,16 @@ def main():
     console.print(f"\n[bold green]✨ Research Complete![/bold green] Analyzed [bold]{result['document_count']}[/bold] sources ({result['total_chars_analyzed']:,} characters).")
     hyps = result.get("hypotheses") or []
     ver = result.get("verification")
-    if hyps or ver:
+    tel = result.get("telemetry") or {}
+    if hyps or ver or tel:
         v_score = ver.get("overall_score", "N/A") if isinstance(ver, dict) else "N/A"
-        console.print(f"[dim]Hypotheses formulated: {len(hyps)} | Verification score: {v_score}/100[/dim]")
+        elapsed = tel.get("elapsed_seconds", "?")
+        tokens = tel.get("estimated_tokens", "?")
+        hits = tel.get("cache_hits", 0)
+        console.print(
+            f"[dim]Hypotheses: {len(hyps)} | Verification: {v_score}/100 | "
+            f"Time: {elapsed}s | Est. tokens: {tokens} | Cache hits: {hits}[/dim]"
+        )
     if "html" in paths:
         console.print(f"To view HTML report in browser: [bold cyan]open {paths['html']}[/bold cyan]\n")
 

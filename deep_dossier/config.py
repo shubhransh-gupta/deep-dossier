@@ -70,7 +70,7 @@ class ResearchConfig:
     timeout_seconds: int = 20
     user_agent: str = (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 (DeepDossier/1.1.0)"
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 (DeepDossier/1.2.0)"
     )
     output_dir: Path = field(default_factory=lambda: Path.cwd() / "research_outputs")
     generate_html: bool = True
@@ -80,6 +80,10 @@ class ResearchConfig:
     min_credibility: int = 0  # Minimum credibility score (0-100) to include in synthesis
     enable_hypotheses: bool = True
     enable_verification: bool = True
+    local_dir: Optional[Path] = None
+    use_cache: bool = True
+    cache_dir: Optional[Path] = None
+    cache_ttl_seconds: int = 86400
     verbose: bool = True
 
     def validate(self):
