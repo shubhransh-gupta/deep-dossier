@@ -109,6 +109,9 @@ def test_generate_html_report_hypotheses_and_verification():
     assert "Test hypothesis statement." in html
     assert "Adversarial Verification Audit (Score: 88/100)" in html
     assert "Metric is 42%." in html
+    assert "flowchart LR" in html
+    assert "filterSources" in html
+    assert "@media print" in html
 
 
 def test_fallback_markdown_renderer():

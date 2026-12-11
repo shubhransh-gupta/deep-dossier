@@ -39,9 +39,27 @@ Deep Dossier is model-agnostic. Choose your preferred AI provider or run complet
 ## 🌟 Key Highlights
 
 - **Multi-Provider Flexibility**: Switch between Gemini, Claude, GPT, DeepSeek, or local Ollama with a single flag.
-- **Recursive Search & Discovery**: Explores multi-hop questions by identifying knowledge gaps after each crawl iteration.
-- **Zero-Config Search**: Built-in DuckDuckGo search integration requiring zero additional API keys.
-- **Publication Deliverables**: Exports structured Markdown, JSON intelligence dossiers, and self-contained dark-mode interactive HTML reports.
+- **Academic & Web Discovery**: Built-in **arXiv**, **Semantic Scholar**, and **DuckDuckGo** search (`--sources web|academic|all`) requiring zero search API keys.
+- **Source Credibility Scoring**: Evaluates every source (0–100, Tier 1–4) by domain authority, HTTPS, depth, and DOI/arXiv markers (`--min-credibility`).
+- **Grounded Hypothesis Engine**: Formulates testable, falsifiable research hypotheses with confidence scores and falsification criteria.
+- **Adversarial Claim Verification**: Secondary critic pass cross-checks cited statistics against primary sources to flag discrepancies.
+- **Hybrid Local + Web RAG**: Combine private local PDFs/Markdown (`--local-dir ./papers`) with live web & academic discovery.
+- **Built-in MCP Server (`deep-dossier-mcp`)**: Plug Deep Dossier directly into Antigravity, Claude Desktop, Cursor, or Windsurf over stdio JSON-RPC.
+- **HTML Dossier 2.0**: Exports structured Markdown, JSON, and interactive HTML with **Mermaid Evidence Flow diagrams**, **Credibility Tier filters**, and **Print-to-PDF** styling.
+- **Persistent SQLite Cache**: Avoids redundant crawling and rate limits across iterative runs (`--no-cache` to bypass).
+
+## 🆚 How Deep Dossier Compares
+
+| Capability | Deep Dossier (`v1.2.0`) | Proprietary \$200/mo Deep Research | Basic Web-Search Wrappers |
+| :--- | :---: | :---: | :---: |
+| **Open Source (MIT) & Free** | ✅ | ❌ | ✅ |
+| **100% Local / Offline (Ollama)** | ✅ | ❌ | ⚠️ Partial |
+| **arXiv & Semantic Scholar Connectors** | ✅ | ⚠️ Limited | ❌ |
+| **Source Credibility Scoring (0–100)** | ✅ | ❌ | ❌ |
+| **Testable Hypotheses + Falsification** | ✅ | ❌ | ❌ |
+| **Adversarial Claim Verification Audit** | ✅ | ❌ | ❌ |
+| **Hybrid Local Docs + Web (`--local-dir`)** | ✅ | ❌ | ❌ |
+| **Built-in MCP Server (`deep-dossier-mcp`)** | ✅ | ❌ | ❌ |
 
 ## 🚀 Quick Start
 
@@ -164,20 +182,44 @@ deep-dossier "Cross-border payment rail comparison" --provider openai --model gp
 deep-dossier "Local AI agent architectures" --base-url http://localhost:11434/v1 --model llama3.2
 ```
 
-## ⚙️ Options
+## ⚙️ Options & Diagnostics
 
 ```bash
 deep-dossier [TOPIC] [OPTIONS]
+deep-dossier doctor          # Verify Python, API keys, Ollama & arXiv connectivity
 
 Options:
-  --provider, -p TEXT     LLM provider: gemini, openai, anthropic, deepseek, nvidia, ollama, openrouter
-  --model, -m TEXT        Specific model name
-  --base-url TEXT         Custom API base URL (for Ollama, vLLM, or custom proxies)
-  --depth, -d INTEGER     Recursive search depth (default: 2)
-  --breadth, -b INTEGER   Number of sources to retrieve per search query (default: 4)
-  --output, -o PATH       Output directory for generated dossiers (default: ./research_outputs)
-  --api-key, -k TEXT      Explicit API key override
-  --no-html               Disable HTML report generation
+  --provider, -p TEXT        LLM provider: gemini, openai, anthropic, deepseek, nvidia, ollama, openrouter
+  --model, -m TEXT           Specific model name
+  --base-url TEXT            Custom API base URL (for Ollama, vLLM, or custom proxies)
+  --depth, -d INTEGER        Recursive search depth (default: 2)
+  --breadth, -b INTEGER      Number of sources to retrieve per search query (default: 4)
+  --sources [web|academic|all]  Search backends (default: all: DuckDuckGo + arXiv + Semantic Scholar)
+  --min-credibility INTEGER  Minimum source credibility score 0-100 (default: 0)
+  --local-dir PATH           Local directory of PDFs/Markdown to include in hybrid research
+  --no-cache                 Bypass persistent SQLite search & document cache
+  --no-hypotheses            Disable grounded hypothesis generation
+  --no-verify                Disable adversarial claim verification audit
+  --output, -o PATH          Output directory for generated dossiers (default: ./research_outputs)
+  --api-key, -k TEXT         Explicit API key override
+  --no-html                  Disable HTML report generation
+```
+
+## 🔌 Built-in MCP Server (`deep-dossier-mcp`)
+
+Plug Deep Dossier directly into **Antigravity**, **Claude Desktop**, **Cursor**, or **Windsurf**:
+
+```json
+{
+  "mcpServers": {
+    "deep-dossier": {
+      "command": "deep-dossier-mcp",
+      "env": {
+        "GEMINI_API_KEY": "your-api-key"
+      }
+    }
+  }
+}
 ```
 
 ## 📦 Project Structure
@@ -185,14 +227,22 @@ Options:
 ```
 deep-dossier/
 ├── deep_dossier/
-│   ├── agent.py       # Core autonomous orchestrator and synthesis engine
-│   ├── llm.py         # Universal multi-provider LLM interface (Gemini/Claude/GPT/Ollama)
-│   ├── crawler.py     # Concurrent HTML & document content extractor
-│   ├── search.py      # Search engine interface
-│   ├── report.py      # Markdown and interactive HTML renderer
-│   ├── config.py      # Configuration and environment loader
-│   └── cli.py         # Rich terminal interface
-└── pyproject.toml     # Build metadata and entry points
+│   ├── agent.py         # Core autonomous orchestrator and synthesis engine
+│   ├── llm.py           # Universal multi-provider LLM interface
+│   ├── search.py        # DuckDuckGo, arXiv & Semantic Scholar connectors
+│   ├── crawler.py       # Concurrent HTML & PDF content extractor
+│   ├── credibility.py   # Domain & empirical credibility scoring (0-100)
+│   ├── hypothesis.py    # Grounded testable hypothesis generator
+│   ├── verifier.py      # Adversarial fact-checking & claim verifier
+│   ├── cache.py         # Persistent SQLite search & document cache
+│   ├── local_ingest.py  # Hybrid local PDF/Markdown/text ingestion
+│   ├── mcp_server.py    # Stdio JSON-RPC 2.0 MCP server
+│   ├── report.py        # Markdown, HTML 2.0 (Mermaid + Print PDF) & JSON renderer
+│   ├── config.py        # Configuration and environment loader
+│   └── cli.py           # Rich terminal interface + doctor diagnostics
+├── examples/            # Sample research dossiers
+├── tests/               # Comprehensive pytest suite
+└── pyproject.toml       # Build metadata and entry points
 ```
 
 ## 📄 License
