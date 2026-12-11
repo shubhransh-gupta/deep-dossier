@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deep-dossier"
-version = "1.0.2"
+version = "1.1.0"
 description = "Autonomous multi-step research agent using Gemini for recursive web discovery, synthesis, and verified intelligence dossiers."
 readme = "README.md"
 authors = [{ name = "Shubhransh Gupta" }]

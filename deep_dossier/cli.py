@@ -41,6 +41,10 @@ def main():
     parser.add_argument("--output", "-o", type=str, default="./research_outputs", help="Output directory")
     parser.add_argument("--api-key", "-k", type=str, default=None, help="API Key override")
     parser.add_argument("--base-url", type=str, default=None, help="Custom API Base URL (for Ollama, vLLM, or self-hosted endpoints)")
+    parser.add_argument("--sources", choices=["web", "academic", "all"], default="all", help="Search backends to query: web, academic (arXiv + Semantic Scholar), or all (default: all)")
+    parser.add_argument("--min-credibility", type=int, default=0, help="Minimum source credibility score (0-100) required for synthesis (default: 0)")
+    parser.add_argument("--no-hypotheses", action="store_true", help="Disable grounded hypothesis generation")
+    parser.add_argument("--no-verify", action="store_true", help="Disable adversarial claim verification pass")
     parser.add_argument("--no-html", action="store_true", help="Disable HTML report generation")
 
     args = parser.parse_args()
@@ -68,6 +72,10 @@ def main():
         breadth=args.breadth,
         output_dir=Path(args.output),
         generate_html=not args.no_html,
+        source_mode=args.sources,
+        min_credibility=args.min_credibility,
+        enable_hypotheses=not args.no_hypotheses,
+        enable_verification=not args.no_verify,
     )
 
     try:
@@ -125,6 +133,11 @@ def main():
     console.print("\n")
     console.print(table)
     console.print(f"\n[bold green]✨ Research Complete![/bold green] Analyzed [bold]{result['document_count']}[/bold] sources ({result['total_chars_analyzed']:,} characters).")
+    hyps = result.get("hypotheses") or []
+    ver = result.get("verification")
+    if hyps or ver:
+        v_score = ver.get("overall_score", "N/A") if isinstance(ver, dict) else "N/A"
+        console.print(f"[dim]Hypotheses formulated: {len(hyps)} | Verification score: {v_score}/100[/dim]")
     if "html" in paths:
         console.print(f"To view HTML report in browser: [bold cyan]open {paths['html']}[/bold cyan]\n")
 

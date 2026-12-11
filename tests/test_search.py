@@ -49,7 +49,57 @@ def test_search_fallback_on_error(mock_fallback, mock_ddg):
         SearchResult(title="Fallback Result", url="https://fallback.com", snippet="Snippet fallback")
     ]
 
-    engine = SearchEngine()
+    engine = SearchEngine(source_mode="web")
     results = engine.search("test query")
     assert len(results) == 1
     assert results[0].title == "Fallback Result"
+
+
+@patch("requests.get")
+def test_search_arxiv(mock_get):
+    atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/2601.00001v1</id>
+        <published>2026-01-15T00:00:00Z</published>
+        <title>Scaling Test-Time Compute</title>
+        <summary>We study optimal compute allocation during inference.</summary>
+      </entry>
+    </feed>"""
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.text = atom_xml
+    mock_get.return_value = mock_resp
+
+    engine = SearchEngine(source_mode="academic")
+    results = engine._search_arxiv("test-time compute", max_results=2)
+    assert len(results) == 1
+    assert results[0].source == "arxiv"
+    assert results[0].title == "Scaling Test-Time Compute"
+    assert "2026-01-15" in results[0].snippet
+
+
+@patch("requests.get")
+def test_search_semantic_scholar(mock_get):
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "data": [
+            {
+                "title": "Attention Is All You Need",
+                "abstract": "We propose a new simple network architecture, the Transformer.",
+                "url": "https://www.semanticscholar.org/paper/123",
+                "year": 2017,
+                "citationCount": 120000,
+                "openAccessPdf": {"url": "https://arxiv.org/pdf/1706.03762.pdf"},
+            }
+        ]
+    }
+    mock_get.return_value = mock_resp
+
+    engine = SearchEngine(source_mode="academic")
+    results = engine._search_semantic_scholar("transformer", max_results=2)
+    assert len(results) == 1
+    assert results[0].source == "semantic_scholar"
+    assert results[0].url == "https://arxiv.org/pdf/1706.03762.pdf"
+    assert "120000 citations" in results[0].snippet

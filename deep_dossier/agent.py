@@ -13,6 +13,9 @@ from .config import ResearchConfig
 from .search import SearchEngine, SearchResult
 from .crawler import WebCrawler, ScrapedDocument
 from .llm import UnifiedLLM
+from .credibility import CredibilityScorer
+from .hypothesis import HypothesisEngine, Hypothesis
+from .verifier import ClaimVerifier, VerificationReport
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +74,10 @@ class DeepResearchAgent:
         self.config = config or ResearchConfig()
         self.config.validate()
 
-        self.search_engine = SearchEngine(timeout=self.config.timeout_seconds)
+        self.search_engine = SearchEngine(
+            timeout=self.config.timeout_seconds,
+            source_mode=self.config.source_mode,
+        )
         self.crawler = WebCrawler(
             user_agent=self.config.user_agent,
             timeout=self.config.timeout_seconds,
@@ -83,6 +89,9 @@ class DeepResearchAgent:
             base_url=self.config.base_url,
             timeout=self.config.timeout_seconds * 3,
         )
+        self.credibility_scorer = CredibilityScorer()
+        self.hypothesis_engine = HypothesisEngine()
+        self.claim_verifier = ClaimVerifier()
 
     def _call_llm(self, prompt: str, system_instruction: Optional[str] = None) -> str:
         """Invokes the unified multi-provider LLM."""
@@ -143,9 +152,61 @@ class DeepResearchAgent:
                 current_queries = self._generate_followup_queries(topic, list(all_scraped_docs.values()))
                 report_step(f"Follow-up queries: {', '.join(current_queries)}")
 
+        # Score all collected sources and documents by credibility
+        for s in all_sources:
+            doc = all_scraped_docs.get(s["url"])
+            assessment = self.credibility_scorer.assess(
+                url=s["url"],
+                text_content=doc.text_content if doc else s.get("snippet", ""),
+                char_count=doc.char_count if doc else len(s.get("snippet", "")),
+            )
+            s["credibility_score"] = assessment.score
+            s["credibility_tier"] = assessment.tier
+            s["credibility_reasons"] = assessment.reasons
+
+        # Filter by min_credibility if configured (fallback to all if none pass)
+        if self.config.min_credibility > 0 and all_sources:
+            filtered = [s for s in all_sources if s.get("credibility_score", 0) >= self.config.min_credibility]
+            if filtered:
+                all_sources = filtered
+                allowed_urls = {s["url"] for s in all_sources}
+                all_scraped_docs = {u: d for u, d in all_scraped_docs.items() if u in allowed_urls}
+
+        # Sort sources by credibility score descending
+        all_sources.sort(key=lambda s: s.get("credibility_score", 0), reverse=True)
+
+        evidence_blocks = self._build_evidence_blocks(list(all_scraped_docs.values()), all_sources)
+
+        # Phase 2.5: Hypothesis Generation grounded in credible sources
+        hypotheses: List[Hypothesis] = []
+        if self.config.enable_hypotheses and evidence_blocks:
+            report_step("Phase 2.5: Generating testable hypotheses from credible sources...")
+            hypotheses = self.hypothesis_engine.generate(
+                topic=topic,
+                evidence_blocks=evidence_blocks,
+                llm_call=self._call_llm,
+            )
+            report_step(f"Formulated {len(hypotheses)} empirically grounded hypotheses.")
+
         # Phase 3: Synthesis & Report Generation
         report_step("Phase 3: Synthesizing publication-grade report with citations...")
-        markdown_report = self._synthesize_report(topic, list(all_scraped_docs.values()), all_sources)
+        markdown_report = self._synthesize_report(
+            topic,
+            list(all_scraped_docs.values()),
+            all_sources,
+            hypotheses=hypotheses,
+        )
+
+        # Phase 4: Adversarial Fact-Checking & Claim Verification
+        verification: Optional[VerificationReport] = None
+        if self.config.enable_verification and evidence_blocks:
+            report_step("Phase 4: Running adversarial claim verification against primary sources...")
+            verification = self.claim_verifier.verify(
+                report_markdown=markdown_report,
+                evidence_blocks=evidence_blocks,
+                llm_call=self._call_llm,
+            )
+            report_step(f"Verification audit complete (Score: {verification.overall_score}/100).")
 
         report_step("Deep research completed successfully.")
 
@@ -160,9 +221,45 @@ class DeepResearchAgent:
             "timestamp": timestamp,
             "markdown_report": markdown_report,
             "sources": all_sources,
+            "hypotheses": [h.to_dict() for h in hypotheses],
+            "verification": verification.to_dict() if verification else None,
             "document_count": len(all_scraped_docs),
             "total_chars_analyzed": sum(d.char_count for d in all_scraped_docs.values()),
         }
+
+    def _build_evidence_blocks(
+        self,
+        docs: List[ScrapedDocument],
+        sources: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Build unified, credibility-annotated evidence blocks for synthesis & verification."""
+        doc_map = {d.url: d for d in docs}
+        blocks: List[Dict[str, Any]] = []
+        if sources:
+            for idx, s in enumerate(sources, 1):
+                url = s.get("url", "")
+                doc = doc_map.get(url)
+                text = doc.text_content if doc else s.get("snippet", "")
+                blocks.append({
+                    "index": idx,
+                    "title": (doc.title if doc else s.get("title", "Unknown")) or url,
+                    "url": url,
+                    "credibility_score": s.get("credibility_score", 50),
+                    "tier": s.get("credibility_tier", "Tier 3: General / Secondary"),
+                    "text": text,
+                })
+        elif docs:
+            for idx, doc in enumerate(docs, 1):
+                assessment = self.credibility_scorer.assess(doc.url, doc.text_content, doc.char_count)
+                blocks.append({
+                    "index": idx,
+                    "title": doc.title,
+                    "url": doc.url,
+                    "credibility_score": assessment.score,
+                    "tier": assessment.tier,
+                    "text": doc.text_content,
+                })
+        return blocks
 
     def _generate_search_queries(self, topic: str) -> List[str]:
         """Prompt LLM to break topic down into diverse search queries."""
@@ -216,11 +313,12 @@ Return ONLY a JSON array of query strings. Example:
         self,
         topic: str,
         docs: List[ScrapedDocument],
-        sources: List[Dict[str, str]]
+        sources: List[Dict[str, Any]],
+        hypotheses: Optional[List[Hypothesis]] = None,
     ) -> str:
         """
         Synthesizes an extensive, publication-grade research report.
-        Feeds the rich multi-document context to the LLM.
+        Feeds the rich multi-document context and grounded hypotheses to the LLM.
         """
         context_blocks = []
         if docs:
@@ -234,10 +332,13 @@ Return ONLY a JSON array of query strings. Example:
         elif sources:
             # Fallback to search snippets if no full documents could be scraped
             for idx, s in enumerate(sources, 1):
+                cred = s.get("credibility_score", "N/A")
+                tier = s.get("credibility_tier", "")
                 context_blocks.append(
                     f"--- SOURCE [{idx}] ---\n"
                     f"Title: {s.get('title', 'Unknown')}\n"
                     f"URL: {s.get('url', '')}\n"
+                    f"Credibility: {cred}/100 ({tier})\n"
                     f"Content:\n{s.get('snippet', '')}\n"
                 )
         else:
@@ -248,6 +349,19 @@ Return ONLY a JSON array of query strings. Example:
         full_context = "\n\n".join(context_blocks)
         if len(full_context) > 200000:
             full_context = full_context[:200000] + "\n\n...[Truncated context]..."
+
+        hypotheses_section = ""
+        if hypotheses:
+            h_lines = [
+                f"- {h.id} ({h.status}, confidence {h.confidence:.2f}, sources {h.supporting_sources}): "
+                f"{h.statement} | Evidence: {h.evidence_summary} | Falsification: {h.falsification_criteria}"
+                for h in hypotheses
+            ]
+            hypotheses_section = (
+                "\nGENERATED TESTABLE HYPOTHESES (GROUNDED IN CREDIBLE SOURCES):\n"
+                + "\n".join(h_lines)
+                + "\n"
+            )
 
         system_instruction = (
             "You are a world-class research scientist and principal technology analyst. "
@@ -260,7 +374,7 @@ RESEARCH TOPIC: "{topic}"
 
 BELOW IS THE VERIFIED RAW SOURCE MATERIAL CRAWLED FROM THE WEB:
 {full_context}
-
+{hypotheses_section}
 TASK:
 Write an authoritative, publication-ready research dossier addressing "{topic}".
 
@@ -269,12 +383,14 @@ STRUCTURE YOUR REPORT USING THE FOLLOWING SECTIONS:
 2. Background & Context (Why this matters, historical evolution)
 3. Technical Architecture & Deep Dive (Specific mechanisms, formulations, protocols)
 4. Empirical Data & Comparative Analysis (Create clear Markdown tables comparing metrics, benchmarks, or approaches)
-5. Critical Challenges & Limitations (What are the bottlenecks, failures, or tradeoffs?)
-6. Future Trajectory & Strategic Implications (Where is this heading over the next 2-5 years?)
-7. Key Takeaways & Actionable Guidance
+5. Testable Hypotheses & Evidence Evaluation (Evaluate the formulated hypotheses against supporting and counter-evidence)
+6. Critical Challenges & Limitations (What are the bottlenecks, failures, or tradeoffs?)
+7. Future Trajectory & Strategic Implications (Where is this heading over the next 2-5 years?)
+8. Key Takeaways & Actionable Guidance
 
 CITATION RULES:
 - Use in-text numeric citations like [1], [2], [3] whenever citing specific facts, numbers, or claims.
+- Prioritize higher-credibility primary and academic sources where available.
 - At the end of the report, include a 'References' section matching the numbers to the URLs from the source material.
 
 Ensure the report is thorough, highly informative, and reads like a premier institutional research paper.
